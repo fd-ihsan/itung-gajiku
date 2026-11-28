@@ -72,7 +72,7 @@ input:disabled,select:disabled{background:#F3F5F8;color:#9aa5b1}
 .sumc .sub{color:var(--muted);font-size:14px}
 .kv{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:15px}
 .kv:last-child{border-bottom:0}
-.kv b{font-variant-numeric:tabular-nums}
+.kv b{font-variant-numeric:tabular-nums;white-space:nowrap}
 .kv.tot{font-weight:800;border-top:2px solid var(--line);border-bottom:0;margin-top:4px}
 .sel{display:flex;gap:8px;margin:12px 0}
 .sel button{flex:1}
@@ -322,6 +322,288 @@ table.t th{font-size:13px;color:var(--muted)}
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Gajiku = api;
 })(typeof self !== 'undefined' ? self : this);
+
+</script>
+<script>
+/* Pembaca slip gaji Sunfish (PDF) — tanpa pustaka luar. Berjalan di browser dan di Node (untuk uji). */
+(function (root) {
+  'use strict';
+  /* ---------- MD5 ---------- */
+  function md5(bytes) {
+    var K = [], i;
+    for (i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
+    var S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+    var n = bytes.length, padLen = ((n + 8) >> 6 << 6) + 64, buf = new Uint8Array(padLen);
+    buf.set(bytes); buf[n] = 0x80;
+    var bits = n * 8; buf[padLen - 8] = bits & 255; buf[padLen - 7] = (bits >>> 8) & 255; buf[padLen - 6] = (bits >>> 16) & 255; buf[padLen - 5] = (bits >>> 24) & 255;
+    var a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    for (var off = 0; off < padLen; off += 64) {
+      var M = [];
+      for (i = 0; i < 16; i++) M[i] = buf[off + i * 4] | (buf[off + i * 4 + 1] << 8) | (buf[off + i * 4 + 2] << 16) | (buf[off + i * 4 + 3] << 24);
+      var A = a0, B = b0, C = c0, D = d0, F, g;
+      for (i = 0; i < 64; i++) {
+        if (i < 16) { F = (B & C) | (~B & D); g = i; }
+        else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+        else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+        else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+        F = (F + A + K[i] + M[g]) | 0; A = D; D = C; C = B;
+        B = (B + ((F << S[i]) | (F >>> (32 - S[i])))) | 0;
+      }
+      a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+    }
+    var out = new Uint8Array(16);
+    [a0, b0, c0, d0].forEach(function (v, k) { out[k * 4] = v & 255; out[k * 4 + 1] = (v >>> 8) & 255; out[k * 4 + 2] = (v >>> 16) & 255; out[k * 4 + 3] = (v >>> 24) & 255; });
+    return out;
+  }
+  /* ---------- RC4 ---------- */
+  function rc4(key, data) {
+    var s = new Uint8Array(256), i, j = 0, t;
+    for (i = 0; i < 256; i++) s[i] = i;
+    for (i = 0; i < 256; i++) { j = (j + s[i] + key[i % key.length]) & 255; t = s[i]; s[i] = s[j]; s[j] = t; }
+    var out = new Uint8Array(data.length); i = 0; j = 0;
+    for (var k = 0; k < data.length; k++) { i = (i + 1) & 255; j = (j + s[i]) & 255; t = s[i]; s[i] = s[j]; s[j] = t; out[k] = data[k] ^ s[(s[i] + s[j]) & 255]; }
+    return out;
+  }
+  var PAD = [0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08, 0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A];
+
+  /* ---------- baca struktur PDF ---------- */
+  function latin1(u8) { var s = '', CH = 8192; for (var i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH)); return s; }
+  function bytesOf(str) { var u = new Uint8Array(str.length); for (var i = 0; i < str.length; i++) u[i] = str.charCodeAt(i) & 255; return u; }
+  function parseStr(src, key) { // ambil nilai string PDF (hex atau literal) setelah /Key
+    var i = src.indexOf('/' + key); if (i < 0) return null;
+    i += key.length + 1; while (/\s/.test(src[i])) i++;
+    if (src[i] === '<') { var j = src.indexOf('>', i); var hex = src.slice(i + 1, j).replace(/\s/g, ''); var o = []; for (var k = 0; k < hex.length; k += 2) o.push(parseInt(hex.substr(k, 2), 16)); return Uint8Array.from(o); }
+    if (src[i] === '(') return literal(src, i).bytes;
+    return null;
+  }
+  function literal(src, i) { // src[i] === '('
+    var depth = 0, out = [], c;
+    for (; i < src.length; i++) {
+      c = src[i];
+      if (c === '\\') {
+        i++; c = src[i];
+        if (c === 'n') out.push(10); else if (c === 'r') out.push(13); else if (c === 't') out.push(9); else if (c === 'b') out.push(8); else if (c === 'f') out.push(12);
+        else if (c >= '0' && c <= '7') { var o = c; while (o.length < 3 && src[i + 1] >= '0' && src[i + 1] <= '7') { i++; o += src[i]; } out.push(parseInt(o, 8) & 255); }
+        else if (c === '\r') { if (src[i + 1] === '\n') i++; } else if (c === '\n') { /* sambungan baris */ }
+        else out.push(c.charCodeAt(0) & 255);
+      } else if (c === '(') { if (depth > 0) out.push(40); depth++; }
+      else if (c === ')') { depth--; if (depth === 0) return { bytes: Uint8Array.from(out), end: i + 1 }; out.push(41); }
+      else out.push(c.charCodeAt(0) & 255);
+    }
+    return { bytes: Uint8Array.from(out), end: i };
+  }
+  function bacaObjek(raw) {
+    var objs = {}, re = /(\d+)\s+(\d+)\s+obj\b/g, m, list = [];
+    while ((m = re.exec(raw))) list.push({ num: +m[1], gen: +m[2], start: m.index + m[0].length });
+    for (var i = 0; i < list.length; i++) {
+      var end = raw.indexOf('endobj', list[i].start); if (end < 0) end = raw.length;
+      var body = raw.slice(list[i].start, end), st = body.indexOf('stream');
+      var o = { num: list[i].num, gen: list[i].gen, dict: body, data: null };
+      if (st >= 0 && /^\s*<<[\s\S]*>>\s*stream/.test(body.slice(0, st + 6))) {
+        var a = list[i].start + st + 6; if (raw[a] === '\r') a++; if (raw[a] === '\n') a++;
+        var b = raw.indexOf('endstream', a); if (b < 0) b = end;
+        var e = b; if (raw[e - 1] === '\n') e--; if (raw[e - 1] === '\r') e--;
+        o.data = bytesOf(raw.slice(a, e)); o.dict = body.slice(0, st);
+      }
+      objs[list[i].num] = o;
+    }
+    return objs;
+  }
+  function kunciEnkripsi(raw, objs) {
+    var m = /\/Encrypt\s+(\d+)\s+\d+\s+R/.exec(raw); if (!m) return null;
+    var e = objs[+m[1]]; if (!e) return null;
+    var d = e.dict, O = parseStr(d, 'O'), P = parseInt((/\/P\s*(-?\d+)/.exec(d) || [])[1], 10), R = +(/\/R\s+(\d)/.exec(d) || [0, 2])[1];
+    var V = +(/\/V\s+(\d)/.exec(d) || [0, 1])[1], len = +(/\/Length\s+(\d+)/.exec(d) || [0, 40])[1] / 8;
+    if (V >= 4 || /AESV|AESV3|\/CF/.test(d)) throw new Error('Jenis enkripsi PDF belum didukung.');
+    if (R < 3) len = 5;
+    var idm = /\/ID\s*\[\s*<([0-9a-fA-F]+)>/.exec(raw), id = [];
+    if (idm) for (var k = 0; k < idm[1].length; k += 2) id.push(parseInt(idm[1].substr(k, 2), 16));
+    var p4 = [P & 255, (P >> 8) & 255, (P >> 16) & 255, (P >> 24) & 255];
+    var inp = new Uint8Array(32 + O.length + 4 + id.length); inp.set(PAD, 0); inp.set(O, 32); inp.set(p4, 32 + O.length); inp.set(id, 36 + O.length);
+    var h = md5(inp);
+    if (R >= 3) for (var r = 0; r < 50; r++) h = md5(h.subarray(0, len));
+    return h.subarray(0, len);
+  }
+  function kunciObjek(key, num, gen) {
+    var b = new Uint8Array(key.length + 5); b.set(key);
+    b[key.length] = num & 255; b[key.length + 1] = (num >> 8) & 255; b[key.length + 2] = (num >> 16) & 255; b[key.length + 3] = gen & 255; b[key.length + 4] = (gen >> 8) & 255;
+    return md5(b).subarray(0, Math.min(key.length + 5, 16));
+  }
+  function inflate(u8) {
+    var DS = (typeof DecompressionStream !== 'undefined') ? DecompressionStream : null;
+    if (!DS) return Promise.reject(new Error('Browser ini belum mendukung membaca PDF. Perbarui browser.'));
+    var ds = new DS('deflate'), w = ds.writable.getWriter(); w.write(u8); w.close();
+    return new Response(ds.readable).arrayBuffer().then(function (b) { return new Uint8Array(b); });
+  }
+
+  /* ---------- isi halaman -> potongan teks berposisi ---------- */
+  function tokenisasi(s) {
+    var t = [], i = 0, n = s.length, c, m;
+    while (i < n) {
+      c = s[i];
+      if (/\s/.test(c)) { i++; continue; }
+      if (c === '%') { while (i < n && s[i] !== '\n' && s[i] !== '\r') i++; continue; }
+      if (c === '(') { var l = literal(s, i); t.push({ k: 's', v: l.bytes }); i = l.end; continue; }
+      if (c === '<' && s[i + 1] === '<') { t.push({ k: 'o', v: '<<' }); i += 2; continue; }
+      if (c === '>' && s[i + 1] === '>') { t.push({ k: 'o', v: '>>' }); i += 2; continue; }
+      if (c === '<') { var j = s.indexOf('>', i), hx = s.slice(i + 1, j).replace(/\s/g, ''), o = []; for (var k = 0; k < hx.length; k += 2) o.push(parseInt(hx.substr(k, 2), 16) || 0); t.push({ k: 's', v: Uint8Array.from(o) }); i = j + 1; continue; }
+      if (c === '[' || c === ']') { t.push({ k: 'o', v: c }); i++; continue; }
+      if (c === '/') { m = /^\/[^\s\/\[\]<>()%]*/.exec(s.slice(i, i + 80)); t.push({ k: 'n', v: m[0] }); i += m[0].length; continue; }
+      m = /^[^\s\/\[\]<>()%]+/.exec(s.slice(i, i + 80));
+      if (!m) { i++; continue; }
+      t.push(/^[+-]?(\d+\.?\d*|\.\d+)$/.test(m[0]) ? { k: 'd', v: parseFloat(m[0]) } : { k: 'o', v: m[0] });
+      i += m[0].length;
+    }
+    return t;
+  }
+  function teksHalaman(content) {
+    var tk = tokenisasi(latin1(content)), st = [], items = [], x = 0, y = 0, lx = 0, ly = 0, lead = 0, i, cm = [1, 0, 0, 1, 0, 0], gst = [];
+    function out(bytes) { var s = ''; for (var q = 0; q < bytes.length; q++) s += String.fromCharCode(bytes[q]); if (s.trim() !== '') items.push({ x: x, y: y, t: s }); }
+    function num(a) { return a && a.k === 'd' ? a.v : 0; }
+    for (i = 0; i < tk.length; i++) {
+      var T = tk[i];
+      if (T.k !== 'o') { st.push(T); continue; }
+      var op = T.v;
+      if (op === '[') { var arr = []; i++; while (i < tk.length && !(tk[i].k === 'o' && tk[i].v === ']')) { arr.push(tk[i]); i++; } st.push({ k: 'a', v: arr }); continue; }
+      if (op === 'BT') { x = y = lx = ly = 0; }
+      else if (op === 'q') gst.push(cm.slice());
+      else if (op === 'Q') { if (gst.length) cm = gst.pop(); }
+      else if (op === 'cm') { var f = st.slice(-6).map(num); cm = [cm[0] * f[0] + cm[2] * f[1], cm[1] * f[0] + cm[3] * f[1], cm[0] * f[2] + cm[2] * f[3], cm[1] * f[2] + cm[3] * f[3], cm[0] * f[4] + cm[2] * f[5] + cm[4], cm[1] * f[4] + cm[3] * f[5] + cm[5]]; }
+      else if (op === 'Tm') { var m6 = st.slice(-6).map(num); lx = m6[4]; ly = m6[5]; x = lx; y = ly; }
+      else if (op === 'Td' || op === 'TD') { var a2 = st.slice(-2).map(num); lx += a2[0]; ly += a2[1]; x = lx; y = ly; if (op === 'TD') lead = -a2[1]; }
+      else if (op === 'TL') lead = num(st[st.length - 1]);
+      else if (op === 'T*') { ly -= lead; x = lx; y = ly; }
+      else if (op === 'Tj' || op === "'" || op === '"') { if (op !== 'Tj') { ly -= lead; x = lx; y = ly; } var sv = st[st.length - 1]; if (sv && sv.k === 's') out(sv.v); }
+      else if (op === 'TJ') { var av = st[st.length - 1]; if (av && av.k === 'a') { var buf = [], sx = x; av.v.forEach(function (e) { if (e.k === 's') for (var z = 0; z < e.v.length; z++) buf.push(e.v[z]); else if (e.k === 'd' && e.v < -200) buf.push(32); }); out(Uint8Array.from(buf)); } }
+      st = [];
+    }
+    items.forEach(function (it) { var X = cm[0] * it.x + cm[2] * it.y + cm[4], Y = cm[1] * it.x + cm[3] * it.y + cm[5]; it.x = X; it.y = Y; });
+    return items;
+  }
+
+  /* ---------- baca PDF -> daftar potongan teks ---------- */
+  function bacaPdf(ab) {
+    var u8 = new Uint8Array(ab), raw = latin1(u8);
+    if (raw.slice(0, 5) !== '%PDF-') return Promise.reject(new Error('Berkas ini bukan PDF.'));
+    var objs, key;
+    try { objs = bacaObjek(raw); key = kunciEnkripsi(raw, objs); } catch (e) { return Promise.reject(e); }
+    var nums = Object.keys(objs).map(Number).sort(function (a, b) { return a - b; });
+    var hasil = [];
+    var rantai = Promise.resolve();
+    nums.forEach(function (n) {
+      var o = objs[n]; if (!o.data) return;
+      if (/\/Type\s*\/(XObject|Font|Metadata|XRef|ObjStm)/.test(o.dict) || /\/Subtype\s*\/Image/.test(o.dict)) return;
+      rantai = rantai.then(function () {
+        var d = key ? rc4(kunciObjek(key, o.num, o.gen), o.data) : o.data;
+        var p = /\/FlateDecode/.test(o.dict) ? inflate(d) : Promise.resolve(d);
+        return p.then(function (c) { var s = latin1(c.subarray(0, 4000)); if (/\bBT\b/.test(s) || /\bTj\b|\bTJ\b/.test(s)) hasil = hasil.concat(teksHalaman(c)); }).catch(function () { });
+      });
+    });
+    return rantai.then(function () {
+      if (!hasil.length) throw new Error('Isi slip tidak terbaca. Pastikan ini PDF slip dari aplikasi Sunfish.');
+      return hasil;
+    });
+  }
+
+  /* ---------- teks berposisi -> struktur slip ---------- */
+  function angkaIDR(t) { var m = /^-?\d{1,3}(\.\d{3})*$|^-?\d+$/.exec(String(t).trim()); return m ? parseInt(String(t).replace(/\./g, ''), 10) : null; }
+  function bacaSlip(items) {
+    var out = { nama: '', posisi: '', periode: null, tanggalBayar: '', earnings: [], deductions: [], totalEarnings: null, totalDeductions: null, gajiBersih: null, netral: {} };
+    var idrs = items.filter(function (i) { return i.t.trim() === 'IDR'; });
+    idrs.forEach(function (idr) {
+      var baris = items.filter(function (i) { return Math.abs(i.y - idr.y) < 2; });
+      var prev = -1e9; baris.forEach(function (i) { if (i.t.trim() === 'IDR' && i.x < idr.x - 1 && i.x > prev) prev = i.x; });
+      var kiri = baris.filter(function (i) { return i.x < idr.x - 1 && i.x > prev && i.t.trim() !== 'IDR' && angkaIDR(i.t) === null; }).sort(function (a, b) { return a.x - b.x; });
+      var kanan = baris.filter(function (i) { return i.x > idr.x && i.t.trim() !== 'IDR'; }).sort(function (a, b) { return a.x - b.x; })[0];
+      if (!kiri.length || !kanan) return;
+      var nilai = angkaIDR(kanan.t); if (nilai === null) return;
+      var nama = kiri.map(function (k) { return k.t.trim(); }).join(' ').replace(/\s+/g, ' ');
+      var x0 = kiri[0].x, bagian = x0 >= 150 ? 'ded' : (idr.x > 400 ? 'net' : 'earn');
+      if (/^total earnings$/i.test(nama)) out.totalEarnings = nilai;
+      else if (/^total deductions$/i.test(nama)) out.totalDeductions = nilai;
+      else if (bagian === 'earn') out.earnings.push({ nama: nama, jumlah: nilai });
+      else if (bagian === 'ded') out.deductions.push({ nama: nama, jumlah: nilai });
+      else {
+        if (/gaji bulanan/i.test(nama)) out.netral.gajiBulanan = nilai; else if (/pengali bpjs/i.test(nama)) out.netral.bpjs = nilai;
+        else if (/pengali pensiun/i.test(nama)) out.netral.pensiun = nilai; else if (/pengali jamsostek/i.test(nama)) out.netral.jamsostek = nilai; else if (/pengali dplk/i.test(nama)) out.netral.dplk = nilai;
+      }
+    });
+    items.forEach(function (i, k) {
+      var t = i.t.trim(), m;
+      if ((m = /Gaji Bersih\s*:?\s*IDR\s*([\d.]+)/i.exec(t))) out.gajiBersih = angkaIDR(m[1]);
+      if ((m = /(\d{2})\/(\d{2})\/(\d{4})\s*-\s*(\d{2})\/(\d{2})\/(\d{4})/.exec(t))) out.periode = { awal: m[3] + '-' + m[2] + '-' + m[1], akhir: m[6] + '-' + m[5] + '-' + m[4] };
+      if (/^Nama$/.test(t)) { var b = items.filter(function (z) { return Math.abs(z.x - i.x) < 3 && z.y < i.y && z.y > i.y - 30; }).sort(function (a, c) { return c.y - a.y; })[0]; if (b) out.nama = b.t.trim(); }
+      if (/^Posisi$/.test(t)) { var c2 = items.filter(function (z) { return Math.abs(z.x - i.x) < 3 && z.y < i.y && z.y > i.y - 30; }).sort(function (a, c) { return c.y - a.y; })[0]; if (c2) out.posisi = c2.t.trim(); }
+    });
+    if (!out.earnings.length || !out.deductions.length || out.gajiBersih === null) throw new Error('Susunan slip tidak dikenali. Pastikan ini slip gaji dari aplikasi Sunfish.');
+    return out;
+  }
+
+  /* ---------- struktur slip -> pengaturan aplikasi ---------- */
+  var HITUNG = /^(special work|tunj lembur|tunj shift)$/i;
+  function token(n) { return String(n).toLowerCase().replace(/^(pot|tunj|tunjangan|potongan)\s+/, '').replace(/[^a-z0-9% ]/g, ' ').split(/\s+/).filter(Boolean); }
+  function petakan(sl) {
+    var info = [], i, j, e = sl.earnings, d = sl.deductions;
+    var idx = []; e.forEach(function (x, k) { if (HITUNG.test(x.nama)) idx.push(k); });
+    var komp = [], offs = [], hitung = {};
+    if (idx.length) {
+      var a = idx[0], b = idx[idx.length - 1];
+      e.forEach(function (x, k) { if (k < a) komp.push(x); else if (k > b) offs.push(x); });
+    } else { e.forEach(function (x) { (/^(gaji|tunj lokasi|tunj keluarga|insentif)/i.test(x.nama) ? komp : offs).push(x); }); }
+    e.forEach(function (x) { if (HITUNG.test(x.nama)) hitung[x.nama.toLowerCase()] = x.jumlah; });
+    var gp = 0; komp.forEach(function (x) { gp += x.jumlah; });
+    var dasar = komp.map(function (x) { return !/insentif/i.test(x.nama); });
+    var dplk = sl.netral.dplk;
+    if (dplk) {
+      var jml = function () { var t = 0; komp.forEach(function (x, k) { if (dasar[k]) t += x.jumlah; }); return t; };
+      if (jml() !== dplk) {
+        var ok = false;
+        for (i = 0; i < komp.length && !ok; i++) { var s0 = dasar.slice(); for (j = 0; j < komp.length; j++) dasar[j] = (j !== i); if (jml() === dplk) ok = true; else dasar = s0; }
+        if (!ok) { dasar = komp.map(function () { return true; }); info.push('Komponen yang dihitung dalam tarif lembur belum bisa dipastikan. Cek centang "Dasar lembur".'); }
+      }
+    } else info.push('Pengali lembur (DPLK) tidak ada di slip. Cek centang "Dasar lembur".');
+    if (sl.netral.gajiBulanan && sl.netral.gajiBulanan !== gp) info.push('Jumlah komponen gaji (' + gp + ') berbeda dengan "Gaji bulanan" di slip (' + sl.netral.gajiBulanan + ').');
+    var dasarGaji = gp, persen = [], tetap = [], pakai = d.map(function () { return false; });
+    // pasangan tunjangan <-> potongan (nilai sama, nama mirip)
+    var imbang = d.map(function () { return ''; }), tanpaPasangan = [];
+    offs.forEach(function (o) {
+      var best = -1, skor = -1;
+      d.forEach(function (x, k) {
+        if (pakai[k] || x.jumlah !== o.jumlah) return;
+        var sa = token(o.nama), sb = token(x.nama), sc = 0;
+        sa.forEach(function (w) { if (sb.indexOf(w) >= 0) sc++; });
+        if (/^tax allowance$/i.test(o.nama) && /^tax$/i.test(x.nama)) sc = 9;
+        if (sc > skor) { skor = sc; best = k; }
+      });
+      if (best >= 0) { pakai[best] = true; imbang[best] = o.nama; } else tanpaPasangan.push(o.nama);
+    });
+    if (tanpaPasangan.length) info.push('Tidak diterapkan (tanpa pasangan potongan): ' + tanpaPasangan.join(', ') + '.');
+    d.forEach(function (x, k) {
+      var pct = null, m = /(\d+(?:[.,]\d+)?)\s*%/.exec(x.nama);
+      if (m) { var c = parseFloat(m[1].replace(',', '.')); if (Math.abs(Math.round(dasarGaji * c / 100) - x.jumlah) <= 1) pct = c; }
+      if (pct === null && !/^(tax|iwii|spsi|house|welfare)/i.test(x.nama) && dasarGaji > 0) {
+        var c2 = Math.round(x.jumlah / dasarGaji * 10000) / 100;
+        if (c2 >= 0.1 && c2 <= 15 && Math.abs(Math.round(dasarGaji * c2 / 100) - x.jumlah) <= 1) pct = c2;
+      }
+      if (pct !== null) persen.push({ nama: x.nama, persen: pct, imbang: imbang[k] });
+      else tetap.push({ nama: x.nama, jumlah: x.jumlah, imbang: imbang[k] });
+    });
+    var komponen = komp.map(function (x, k) { return { nama: x.nama, jumlah: x.jumlah, dasar: dasar[k] }; });
+    // periksa: pendapatan - potongan harus sama dengan gaji bersih
+    var tot = 0; e.forEach(function (x) { tot += x.jumlah; });
+    var tD = 0; d.forEach(function (x) { tD += x.jumlah; });
+    if (tot - tD !== sl.gajiBersih) info.push('Total slip tidak cocok dengan Gaji Bersih (selisih ' + (tot - tD - sl.gajiBersih) + '). Periksa hasil bacaan.');
+    // bulan kerja: slip yang mencakup bulan M dibayarkan untuk lembur bulan M-1
+    var bk = null;
+    if (sl.periode) { var y = +sl.periode.awal.slice(0, 4), mo = +sl.periode.awal.slice(5, 7) - 1; if (mo < 1) { mo = 12; y--; } bk = y + '-' + (mo < 10 ? '0' : '') + mo; }
+    return { komponen: komponen, potPersen: persen, potTetap: tetap, gajiBersih: sl.gajiBersih, bulanKerja: bk, hitung: { sw: hitung['special work'] || 0, lembur: hitung['tunj lembur'] || 0, shift: hitung['tunj shift'] || 0 }, nama: sl.nama, posisi: sl.posisi, info: info };
+  }
+  function dariPdf(ab) { return bacaPdf(ab).then(function (it) { var sl = bacaSlip(it); return { slip: sl, hasil: petakan(sl) }; }); }
+
+  root.Slip = { bacaPdf: bacaPdf, bacaSlip: bacaSlip, petakan: petakan, dariPdf: dariPdf, _md5: md5, _rc4: rc4 };
+
+  if (typeof module !== 'undefined') module.exports = root.Slip;
+})(typeof window !== 'undefined' ? window : (typeof self !== 'undefined' ? self : globalThis));
 
 </script>
 <script>
@@ -810,14 +1092,17 @@ function viewAtur() {
   var P = pengEfektif();
   var timOpt = G.TIMS.map(function (t) { return '<option value="' + t + '"' + (S.profil.tim === t ? ' selected' : '') + '>Tim ' + t + '</option>'; }).join('');
   $('#main').innerHTML = (S.pertama ? '<div class="banner"><b>Pengaturan awal.</b> Isi angka dari slip gajimu (komponen gaji), cek tarif dan potongan, lalu ketuk <b>Simpan pengaturan</b>. Bisa diubah kapan saja.</div>' : '') +
-    '<div class="card"><h3>Profil</h3><div class="grid2"><div class="fld"><label class="f">Nama</label><input type="text" id="pnama" value="' + esc(S.profil.nama) + '"></div><div class="fld"><label class="f">Tim sekarang</label><select id="ptim">' + timOpt + '</select></div></div><div class="small muted">Namecode: ' + esc(S.profil.nc) + '</div></div>' +
+    '<div class="card"><h3>Impor dari slip gaji</h3><p class="hint">Upload slip gaji terakhir dari aplikasi Sunfish untuk penyesuaian tunjangan dan potongan otomatis.</p><div class="row-btn"><button class="btn pri" id="aslip">Upload slip (PDF)</button></div><input type="file" id="aslipf" accept="application/pdf,.pdf" class="hide"><div class="small muted" style="margin-top:8px">Slip dibaca langsung di perangkatmu. File PDF tidak diunggah ke mana pun, hanya angkanya yang disimpan.</div></div>' +
+    '<div class="card" style="margin-top:14px"><h3>Profil</h3><div class="grid2"><div class="fld"><label class="f">Nama</label><input type="text" id="pnama" value="' + esc(S.profil.nama) + '"></div><div class="fld"><label class="f">Tim sekarang</label><select id="ptim">' + timOpt + '</select></div></div><div class="small muted">Namecode: ' + esc(S.profil.nc) + '</div></div>' +
     '<div style="margin-top:14px" id="ed">' + htmlEditor(P) + '</div>' +
-    '<div class="card"><div class="row-btn"><button class="btn pri" id="asimpan">Simpan pengaturan</button></div><div class="small muted" style="margin-top:8px">Perubahan berlaku untuk bulan yang belum punya data. Bulan yang sudah ada tetap memakai pengaturannya sendiri (ubah lewat tombol Pengaturan bulan ini).</div></div>' +
+    '<div class="card"><label class="tmk" style="color:var(--ink);font-size:15px;align-items:flex-start"><input type="checkbox" id="aterap" checked style="margin-top:3px"><span>Terapkan juga ke bulan ' + G.namaBulan(ymIni()) + ' dan bulan sesudahnya yang sudah ada.<br><span class="small muted">Isian khusus bulan itu (misalnya potongan Mess) akan tertimpa.</span></span></label><div class="row-btn" style="margin-top:12px"><button class="btn pri" id="asimpan">Simpan pengaturan</button></div><div class="small muted" style="margin-top:8px">Bulan sebelumnya tidak berubah. Bulan baru memakai pengaturan ini.</div></div>' +
     '<div class="card"><h3>Akun</h3><div class="row-btn"><button class="btn" id="apw">Ganti password</button><button class="btn" id="akeluar">Keluar</button></div></div>' +
     '<div class="card"><h3>Data</h3><p class="hint">Cadangan dan pindah data. Data juga otomatis tersimpan di server.</p><div class="row-btn"><button class="btn" id="aekspor">Unduh cadangan</button><button class="btn" id="aimpor">Impor data…</button>' + (S.file ? '<a class="btn" href="' + esc(S.file) + '" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center">Buka spreadsheet-ku</a>' : '') + '</div><input type="file" id="afile" accept="application/json,.json" class="hide"></div>' +
     '<div class="foot">Itung Gajiku · perkiraan, bukan slip resmi<br>Dibuat dengan Claude AI · fd_ihsan</div>';
   pasangEditor($('#ed'));
   $('#asimpan').addEventListener('click', simpanPengaturan);
+  $('#aslip').addEventListener('click', function () { $('#aslipf').click(); });
+  $('#aslipf').addEventListener('change', uploadSlip);
   $('#akeluar').addEventListener('click', tanyaKeluar);
   $('#apw').addEventListener('click', dialogPassword);
   $('#aekspor').addEventListener('click', ekspor);
@@ -828,11 +1113,64 @@ function simpanPengaturan() {
   var P = bacaEditor($('#ed')), nama = $('#pnama').value.trim(), tim = $('#ptim').value;
   if (!P.komponen.length) { toast('Isi minimal satu komponen gaji.'); return; }
   var b = $('#asimpan'); b.disabled = true; b.textContent = 'Menyimpan…';
+  var terap = $('#aterap') && $('#aterap').checked;
   api({ a: 'simpanPengaturan', pengaturan: P }).then(function () {
     S.peng = P;
+    if (terap) { var ps = []; Object.keys(S.bulan).sort().forEach(function (ym) { if (ym >= ymIni()) { S.bulan[ym].settings = clone(P); ps.push(simpanMetaBulan(ym)); } }); return Promise.all(ps); }
+  }).then(function () {
     return api({ a: 'simpanProfil', nama: nama, tim: tim });
   }).then(function (j) { S.profil = j.profil; S.pertama = false; toast('Pengaturan disimpan'); S.view = 'bulan'; render(); })
     .catch(function (e) { toast(e.message); b.disabled = false; b.textContent = 'Simpan pengaturan'; });
+}
+/* ---------- impor slip Sunfish ---------- */
+function gabungSlip(dasar, h) { var o = clone(dasar || pengEfektif()); o.komponen = clone(h.komponen); o.potPersen = clone(h.potPersen); o.potTetap = clone(h.potTetap); return o; }
+function uploadSlip() {
+  var f = $('#aslipf').files[0]; if (!f) return;
+  toast('Membaca slip…');
+  var rd = new FileReader();
+  rd.onerror = function () { toast('Berkas tidak bisa dibuka.'); };
+  rd.onload = function () {
+    window.Slip.dariPdf(rd.result).then(function (r) { tampilHasilSlip(r.hasil); })
+      .catch(function (e) { modal('<h3>Slip tidak bisa dibaca</h3><p>' + esc(e.message || 'Terjadi masalah.') + '</p><p class="small muted">Kamu tetap bisa mengisi komponen gaji dan potongan secara manual di halaman ini.</p><div class="row-btn"><button class="btn" data-tutup>Tutup</button></div>'); });
+  };
+  rd.readAsArrayBuffer(f); $('#aslipf').value = '';
+}
+function tampilHasilSlip(h) {
+  var W = h.bulanKerja, ada = W && S.bulan[W];
+  var kh = h.komponen.map(function (k) { return '<div class="kv"><span>' + esc(k.nama) + (k.dasar ? '' : ' <small class="muted">(bukan dasar lembur)</small>') + '</span><b>' + rp(k.jumlah) + '</b></div>'; }).join('');
+  var ph = h.potPersen.map(function (k) { return '<div class="kv"><span>' + esc(k.nama) + (k.imbang ? ' <small class="muted">↔ ' + esc(k.imbang) + '</small>' : '') + '</span><b>' + String(k.persen).replace('.', ',') + '%</b></div>'; }).join('') +
+    h.potTetap.map(function (k) { return '<div class="kv"><span>' + esc(k.nama) + (k.imbang ? ' <small class="muted">↔ ' + esc(k.imbang) + '</small>' : '') + '</span><b>' + rp(k.jumlah) + '</b></div>'; }).join('');
+  var bd = '';
+  if (ada) {
+    var st = gabungSlip(settingsBulan(W), h), c = G.bulan(daftarHari(W), st, S.libur);
+    function bar(n, a, b) { var d = b - a; return '<div class="kv"><span>' + n + '</span><span class="small">slip ' + rp(a) + ' · app ' + rp(b) + ' · <b class="' + (Math.abs(d) < 1 ? 'd-up' : 'd-dn') + '">' + (d >= 0 ? '+' : '') + rp(d) + '</b></span></div>'; }
+    bd = '<h3 style="margin-top:14px;font-size:16px">Dibanding hitungan aplikasi (' + G.namaBulan(W) + ')</h3>' + bar('Tunj Lembur', h.hitung.lembur, c.lembur) + bar('Tunj Shift', h.hitung.shift, c.shift) + bar('Special Work', h.hitung.sw, c.panas);
+  }
+  var info = h.info.length ? '<div class="banner" style="margin-top:12px">' + h.info.map(esc).join('<br>') + '</div>' : '';
+  modal('<h3>Hasil bacaan slip</h3><p class="small muted" style="margin:0 0 8px">' + esc(h.nama) + (h.posisi ? ' · ' + esc(h.posisi) : '') + '<br>' + (W ? 'Dipakai untuk bulan kerja <b>' + G.namaBulan(W) + '</b> (diterima ' + G.namaBulan(G.bulanKe(W, 1)) + ')' : 'Periode slip tidak terbaca') + '</p>' +
+    '<h3 style="font-size:16px">Komponen gaji</h3>' + kh + '<h3 style="margin-top:14px;font-size:16px">Potongan</h3>' + ph +
+    '<div class="kv tot"><span>Gaji bersih di slip</span><b>' + rp(h.gajiBersih) + '</b></div>' + bd + info +
+    '<div style="margin-top:14px"><label class="tmk" style="color:var(--ink);font-size:15px;align-items:flex-start;margin-bottom:8px"><input type="checkbox" id="sl1" checked style="margin-top:3px"><span>Terapkan ke bulan ' + (W ? G.namaBulan(W) : 'ini') + ' dan bulan sesudahnya yang sudah ada</span></label>' +
+    (W ? '<label class="tmk" style="color:var(--ink);font-size:15px;align-items:flex-start"><input type="checkbox" id="sl2"' + (ada ? ' checked' : '') + ' style="margin-top:3px"><span>Catat gaji bersih slip (' + rp(h.gajiBersih) + ') untuk bulan ' + G.namaBulan(W) + (ada ? '' : ' <span class="small muted">(bulan itu belum ada datanya)</span>') + '</span></label>' : '') + '</div>' +
+    '<p class="small muted">Tarif tunjangan shift dan SW tidak ada di slip, jadi tidak berubah. Cek di bawah setelah diterapkan.</p>' +
+    '<div class="row-btn"><button class="btn pri" id="slok">Terapkan</button><button class="btn" data-tutup>Batal</button></div>', function (ov, tutup) {
+      $('#slok', ov).addEventListener('click', function () {
+        var kebulan = $('#sl1', ov).checked, isiSlip = !!(W && $('#sl2', ov) && $('#sl2', ov).checked);
+        $('#slok', ov).disabled = true; $('#slok', ov).textContent = 'Menerapkan…';
+        var P = gabungSlip(S.peng, h);
+        api({ a: 'simpanPengaturan', pengaturan: P }).then(function () {
+          S.peng = P; S.pertama = false;
+          var ps = [];
+          if (kebulan && W) Object.keys(S.bulan).sort().forEach(function (ym) { if (ym >= W) { S.bulan[ym].settings = gabungSlip(S.bulan[ym].settings, h); if (!(isiSlip && ym === W)) ps.push(simpanMetaBulan(ym)); } });
+          if (isiSlip) {
+            pastikanBulan(W); if (!S.bulan[W].settings || S.bulan[W].baru) S.bulan[W].settings = gabungSlip(S.bulan[W].settings, h);
+            S.bulan[W].slip = h.gajiBersih; ps.push(simpanMetaBulan(W));
+          }
+          return Promise.all(ps);
+        }).then(function () { tutup(); S.view = 'bulan'; render(); toast('Slip diterapkan'); })
+          .catch(function (e) { toast(e.message); tutup(); });
+      });
+    });
 }
 function dialogPassword() {
   modal('<h3>Ganti password</h3><div class="fld"><label class="f">Password lama</label><input type="password" id="pwl" autocomplete="current-password"></div><div class="fld"><label class="f">Password baru (min. 6 karakter)</label><input type="password" id="pwb" autocomplete="new-password"></div><div class="err" id="pwe"></div><div class="row-btn"><button class="btn pri" id="pwok">Simpan</button><button class="btn" data-tutup>Batal</button></div>', function (ov, tutup) {
