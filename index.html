@@ -117,7 +117,7 @@ input:disabled,select:disabled{background:#F3F5F8;color:#9aa5b1}
 .li{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
 .li .imb{flex:1 0 100%;font-size:14px;min-height:38px;color:var(--muted)}
 .li input[type=text]{flex:1;min-width:0}
-.li .n{flex:0 0 130px}.li .s{flex:0 0 78px}
+.li input[type=text].n{flex:1 1 110px;min-width:0}.li input[type=text].n0{flex:1 0 100%}.li .s{flex:0 0 78px}
 .li label.ck{display:flex;align-items:center;gap:5px;font-size:13px;white-space:nowrap}
 .li label.ck input{width:20px;height:20px;min-height:0}
 .li .x{flex:0 0 auto}
@@ -127,6 +127,7 @@ table.t th{font-size:13px;color:var(--muted)}
 .banner{background:var(--warn-s);border:1px solid #F2D9A6;border-radius:12px;padding:12px 14px;margin-bottom:14px}
 .spin{display:flex;align-items:center;justify-content:center;min-height:60vh;color:var(--muted)}
 @media (min-width:900px){
+  .li input[type=text].n0{flex:1 1 220px}
   .nav{display:none}
   .tabs{display:flex}
   .mini{display:none}
@@ -847,12 +848,12 @@ function optStatus(r, day) {
   function o(v, t) { return '<option value="' + esc(v) + '"' + (cur === v ? ' selected' : '') + '>' + esc(t) + '</option>'; }
   if (r.shift === 'H') {
     cur = r.cuti ? day.st : (day.st === 'CHK' ? 'CHK' : (r.hadirLibur ? 'HDR' : ''));
-    h = o('', 'OFF (libur)') + o('HDR', 'Hadir (masuk kerja)') + o('CHK', 'Hadir, ditukar libur (CH)');
+    h = o('', 'OFF (libur)') + o('HDR', 'Hadir') + o('CHK', 'Tukar libur (CH)');
     if (r.cuti) h += o(day.st, day.st);
     return h;
   }
   h = o('', 'Hadir') + o('CS', 'Change Shift');
-  if (r.tm) h += o('CHK', 'Hadir, ditukar libur (CH)');
+  if (r.tm) h += o('CHK', 'Tukar libur (CH)');
   k.forEach(function (c) { h += o(c.kode, c.kode + (c.nama ? ' — ' + c.nama : '')); if (cur === c.kode) ada = true; });
   if (cur && !ada && !KHUSUS[cur]) h += o(cur, cur);
   return h;
@@ -1091,7 +1092,7 @@ function bacaEditor(root) {
 function viewAtur() {
   var P = pengEfektif();
   var timOpt = G.TIMS.map(function (t) { return '<option value="' + t + '"' + (S.profil.tim === t ? ' selected' : '') + '>Tim ' + t + '</option>'; }).join('');
-  $('#main').innerHTML = (S.pertama ? '<div class="banner"><b>Pengaturan awal.</b> Isi angka dari slip gajimu (komponen gaji), cek tarif dan potongan, lalu ketuk <b>Simpan pengaturan</b>. Bisa diubah kapan saja.</div>' : '') +
+  $('#main').innerHTML = (S.pertama ? '<div class="banner"><b>Mulai di sini.</b> Unduh dulu slip gaji terakhirmu dari aplikasi Sunfish, lalu ketuk <b>Upload slip (PDF)</b>. Setelah itu cek tarif dan ketuk <b>Simpan pengaturan</b>.</div>' : '') +
     '<div class="card"><h3>Impor dari slip gaji</h3><p class="hint">Upload slip gaji terakhir dari aplikasi Sunfish untuk penyesuaian tunjangan dan potongan otomatis.</p><div class="row-btn"><button class="btn pri" id="aslip">Upload slip (PDF)</button></div><input type="file" id="aslipf" accept="application/pdf,.pdf" class="hide"><div class="small muted" style="margin-top:8px">Slip dibaca langsung di perangkatmu. File PDF tidak diunggah ke mana pun, hanya angkanya yang disimpan.</div></div>' +
     '<div class="card" style="margin-top:14px"><h3>Profil</h3><div class="grid2"><div class="fld"><label class="f">Nama</label><input type="text" id="pnama" value="' + esc(S.profil.nama) + '"></div><div class="fld"><label class="f">Tim sekarang</label><select id="ptim">' + timOpt + '</select></div></div><div class="small muted">Namecode: ' + esc(S.profil.nc) + '</div></div>' +
     '<div style="margin-top:14px" id="ed">' + htmlEditor(P) + '</div>' +
