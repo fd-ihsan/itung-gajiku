@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3A7BD5">
+<script src="config.js"></script>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Itung Gajiku">
 <title>Itung Gajiku</title>
 <style>
 :root{--bg:#F5F8FB;--card:#fff;--ink:#1E2A38;--muted:#6B7785;--line:#E2E8F0;--brand:#3A7BD5;--brand-d:#2C62AD;--brand-s:#E8F1FC;--ok:#2F9E7E;--ok-s:#E4F5EE;--warn:#E7A23B;--warn-s:#FFF3DC;--bad:#D2574D;--bad-s:#FDEBE9;--vio-s:#EEE9FB;--vio:#5B45A8;--r:14px;--sh:0 1px 2px rgba(30,42,56,.05),0 4px 14px rgba(30,42,56,.05)}
@@ -63,6 +70,11 @@ input:disabled,select:disabled{background:#F3F5F8;color:#9aa5b1}
 .login h1{font-size:26px;color:var(--brand-d);margin-bottom:4px}
 .foot{text-align:center;color:var(--muted);font-size:13px;margin-top:18px}
 /* bulan */
+.mbar{position:fixed;left:0;right:0;z-index:25;display:none;background:rgba(255,255,255,.97);backdrop-filter:blur(6px);border-bottom:1px solid var(--line);box-shadow:0 2px 6px rgba(16,36,59,.06)}
+.mbar.on{display:block}
+.mbar .in{max-width:1180px;margin:0 auto;padding:3px 14px;display:flex;align-items:center;justify-content:space-between}
+.mbar .btn{min-height:34px;height:34px;width:48px;padding:0;font-size:18px;line-height:1}
+.mbar b{font-size:16px}
 .mnav{display:flex;align-items:center;gap:8px;margin-bottom:12px}
 .mnav .t{flex:1;text-align:center;font-weight:800;font-size:19px}
 .mnav .t small{display:block;font-weight:500;color:var(--muted);font-size:13px}
@@ -628,7 +640,7 @@ table.t th{font-size:13px;color:var(--muted)}
 var G = window.Gajiku;
 
 /* ===== KONFIGURASI: isi dengan URL Web app dari Apps Script (lihat PANDUAN-PASANG.md) ===== */
-var API_URL = 'https://script.google.com/macros/s/AKfycbyH-VQ6gyLVzSsfTSnIjbKGtqwheeL708thIW3LTPkqKhqnQJGfT7Pb1Nei5HW6rSwwiQ/exec';
+var API_URL = (window.ITUNG_API && String(window.ITUNG_API)) || 'GANTI_DENGAN_URL_WEB_APP';
 /* ======================================================================================== */
 
 var DEF = {
@@ -681,6 +693,18 @@ function pasangMata(root) {
     });
   });
 }
+/* ---------- pasang sebagai aplikasi (PWA) ---------- */
+var pasangEvt = null;
+function sudahTerpasang() { return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; }
+window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); pasangEvt = e; $$('.btnpasang').forEach(function (b) { b.hidden = false; }); });
+window.addEventListener('appinstalled', function () { pasangEvt = null; $$('.btnpasang').forEach(function (b) { b.hidden = true; }); toast('Aplikasi terpasang. Cari ikon Itung Gajiku di HP.'); });
+function tombolPasang() { return sudahTerpasang() ? '' : '<button class="btn btnpasang" type="button"' + (pasangEvt ? '' : ' hidden') + ' style="width:100%;margin-top:10px">Pasang aplikasi di HP</button>'; }
+function pasangTombolPasang(root) {
+  $$('.btnpasang', root).forEach(function (b) {
+    b.addEventListener('click', function () { if (!pasangEvt) return; pasangEvt.prompt(); pasangEvt.userChoice.then(function () { pasangEvt = null; $$('.btnpasang').forEach(function (x) { x.hidden = true; }); }); });
+  });
+}
+if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); }); }
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function lsSet(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } }
 function parseRp(s) { if (typeof s === 'number') return s; s = String(s || '').replace(/[^\d,.\-]/g, '').replace(/\./g, '').replace(',', '.'); var n = parseFloat(s); return isFinite(n) ? n : 0; }
@@ -692,7 +716,7 @@ function ymIni() { return hariIni().slice(0, 7); }
 function toast(m) { var t = document.createElement('div'); t.className = 'toast'; t.textContent = m; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 3200); }
 
 function api(body) {
-  if (/GANTI_DENGAN/.test(API_URL)) return Promise.reject(new Error('Alamat server belum diisi. Ikuti PANDUAN-PASANG.md langkah 5.'));
+  if (/GANTI_DENGAN/.test(API_URL)) return Promise.reject(new Error('Alamat server belum diisi. Isi file config.js dengan URL Web App.'));
   if (S.token && !body.t) body.t = S.token;
   return fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) })
     .catch(function () { throw new Error('Tidak ada koneksi internet. Coba lagi saat ada sinyal.'); })
@@ -814,7 +838,7 @@ function tampilLogin(pesan) {
     '<div class="fld"><label class="f" for="nc">Namecode</label><input type="text" id="nc" autocomplete="username" autocapitalize="off" inputmode="text"></div>' +
     '<div class="fld"><label class="f" for="pw">Password</label>' + pwField('pw', 'current-password') + '</div>' +
     '<div class="err" id="lerr">' + esc(pesan || '') + '</div>' +
-    '<button class="btn pri" id="lgo" style="width:100%">Masuk</button>' +
+    '<button class="btn pri" id="lgo" style="width:100%">Masuk</button>' + tombolPasang() +
     '<p class="small muted" style="margin:14px 0 0">Belum punya akun? Hubungi pengelola aplikasi untuk didaftarkan. Data hitungan tersimpan di Drive pengelola aplikasi.</p>' +
     '</div></div><div class="foot" style="position:fixed;bottom:12px;left:0;right:0">Dibuat dengan Claude AI · fd_ihsan</div>';
   var go = function () {
@@ -828,7 +852,7 @@ function tampilLogin(pesan) {
     }).then(function () { S.ym = ymIni(); S.view = viewAwal(); render(); })
       .catch(function (e) { tampilLogin(e.message); });
   };
-  pasangMata($('#app'));
+  pasangMata($('#app')); pasangTombolPasang($('#app'));
   $('#lgo').addEventListener('click', go);
   $('#pw').addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); });
   $('#nc').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('#pw').focus(); });
@@ -861,16 +885,25 @@ function render() {
   $('#topkeluar').addEventListener('click', tanyaKeluar);
   setStatus(S.status, S.statusMsg);
   var v = S.view;
+  if (S.mobs) { S.mobs.disconnect(); S.mobs = null; }
   if (v !== 'preview') layarNyala(false);
   if (v === 'bulan') viewBulan(); else if (v === 'riwayat') viewRiwayat(); else if (v === 'rekap') viewRekap(); else if (v === 'atur') viewAtur(); else if (v === 'admin') viewAdmin(); else if (v === 'staff') viewStaff(); else if (v === 'preview') viewPreview(); else if (v === 'akun') viewAkun();
 }
 
 /* ---------- navigasi bulan ---------- */
 function navBulan(judul, aksi) {
-  return '<div class="mnav"><button class="btn" data-m="-1" aria-label="Bulan sebelumnya">‹</button><div class="t">' + G.namaBulan(S.ym) + '<small>' + esc(judul) + '</small></div><button class="btn" data-m="1" aria-label="Bulan berikutnya">›</button></div>';
+  return '<div class="mnav"><button class="btn" data-m="-1" aria-label="Bulan sebelumnya">‹</button><div class="t">' + G.namaBulan(S.ym) + '<small>' + esc(judul) + '</small></div><button class="btn" data-m="1" aria-label="Bulan berikutnya">›</button></div>' +
+    '<div class="mbar" id="mbar"><div class="in"><button class="btn" data-m="-1" aria-label="Bulan sebelumnya">‹</button><b>' + G.namaBulan(S.ym) + '</b><button class="btn" data-m="1" aria-label="Bulan berikutnya">›</button></div></div>';
 }
 function pasangNav(ulang) {
-  $$('[data-m]').forEach(function (b) { b.addEventListener('click', function () { S.ym = G.bulanKe(S.ym, +b.getAttribute('data-m')); ulang(); }); });
+  $$('[data-m]').forEach(function (b) { b.addEventListener('click', function () { var dariBilah = !!b.closest('.mbar'); S.ym = G.bulanKe(S.ym, +b.getAttribute('data-m')); ulang(); if (dariBilah) window.scrollTo(0, 0); }); });
+  // bilah bulan kecil: muncul saat kartu bulan besar sudah tergulung keluar layar
+  var bar = $('#mbar'), kartu = $('.mnav'), top = $('.top');
+  if (S.mobs) { S.mobs.disconnect(); S.mobs = null; }
+  if (!bar || !kartu || !top || !window.IntersectionObserver) return;
+  var th = top.offsetHeight; bar.style.top = th + 'px';
+  S.mobs = new IntersectionObserver(function (e) { var r = e[0]; bar.classList.toggle('on', !r.isIntersecting && r.boundingClientRect.top < th); }, { rootMargin: '-' + th + 'px 0px 0px 0px', threshold: 0 });
+  S.mobs.observe(kartu);
 }
 
 /* ---------- BULAN INI ---------- */
@@ -1136,8 +1169,8 @@ function viewAtur() {
     '<div class="card"><label class="tmk" style="color:var(--ink);font-size:15px;align-items:flex-start"><input type="checkbox" id="aterap" checked style="margin-top:3px"><span>Terapkan juga ke bulan ' + G.namaBulan(ymIni()) + ' dan bulan sesudahnya yang sudah ada.<br><span class="small muted">Isian khusus bulan itu (misalnya potongan Mess) akan tertimpa.</span></span></label><div class="row-btn" style="margin-top:12px"><button class="btn pri" id="asimpan">Simpan pengaturan</button></div><div class="small muted" style="margin-top:8px">Bulan sebelumnya tidak berubah. Bulan baru memakai pengaturan ini.</div></div>' +
     '<div class="card"><h3>Akun</h3><div class="row-btn"><button class="btn" id="apw">Ganti password</button><button class="btn" id="akeluar">Keluar</button></div></div>' +
     '<div class="card"><h3>Data</h3><p class="hint">Cadangan dan pindah data. Data juga otomatis tersimpan di server.</p><div class="row-btn"><button class="btn" id="aekspor">Unduh cadangan</button><button class="btn" id="aimpor">Impor data…</button>' + (S.file ? '<a class="btn" href="' + esc(S.file) + '" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center">Buka spreadsheet-ku</a>' : '') + '</div><input type="file" id="afile" accept="application/json,.json" class="hide"></div>' +
-    '<div class="foot">Itung Gajiku · perkiraan, bukan slip resmi<br>Dibuat dengan Claude AI · fd_ihsan</div>';
-  pasangEditor($('#ed'));
+    tombolPasang() + '<div class="foot">Itung Gajiku · perkiraan, bukan slip resmi<br>Dibuat dengan Claude AI · fd_ihsan</div>';
+  pasangEditor($('#ed')); pasangTombolPasang($('#main'));
   $('#asimpan').addEventListener('click', simpanPengaturan);
   $('#aslip').addEventListener('click', function () { $('#aslipf').click(); });
   $('#aslipf').addEventListener('change', uploadSlip);
@@ -1516,7 +1549,8 @@ function viewPreview() {
   tunjuk();
 }
 function viewAkun() {
-  $('#main').innerHTML = '<div class="card"><h3>Akun staff</h3><p class="hint">' + esc(S.profil.nama) + ' · ' + esc(S.profil.nc) + '</p><div class="row-btn"><button class="btn" id="apw">Ganti password</button><button class="btn" id="akeluar">Keluar</button></div></div><div class="foot">Itung Gajiku<br>Dibuat dengan Claude AI · fd_ihsan</div>';
+  $('#main').innerHTML = '<div class="card"><h3>Akun staff</h3><p class="hint">' + esc(S.profil.nama) + ' · ' + esc(S.profil.nc) + '</p><div class="row-btn"><button class="btn" id="apw">Ganti password</button><button class="btn" id="akeluar">Keluar</button></div></div>' + tombolPasang() + '<div class="foot">Itung Gajiku<br>Dibuat dengan Claude AI · fd_ihsan</div>';
+  pasangTombolPasang($('#main'));
   $('#apw').addEventListener('click', dialogPassword); $('#akeluar').addEventListener('click', tanyaKeluar);
 }
 
